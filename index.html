@@ -621,7 +621,7 @@
     }
     img.onerror = mjpegFail;
     clearFetchTimer(tile);
-    tile.fetchTimer = setTimeout(mjpegFail, 8000);
+    tile.fetchTimer = setTimeout(mjpegFail, 15000);
     img.src = streamUrl(tile.cam);
   }
 
@@ -632,8 +632,10 @@
   }
 
   var handoffTimer = null;
-  var LIVE_HANDOFF_MS = 900;
-  var LIVE_STAGGER_MS = 180;
+  var LIVE_PRE_NAV_MS = 1500;
+  var LIVE_POST_NAV_MS = 1500;
+  var LIVE_HANDOFF_MS = 2000;
+  var LIVE_STAGGER_MS = 250;
 
   function cancelHandoff() {
     if (handoffTimer) { clearTimeout(handoffTimer); handoffTimer = null; }
@@ -673,11 +675,13 @@
   }
 
   var refreshFeedbackTimer = null;
-  function buildStateUrl(tabName, lay, m, bust) {
+  function buildStateUrl(tabName, lay, m, bust, cooldown) {
     var u = new URL(window.location.href);
     u.searchParams.set("tab", tabName);
     u.searchParams.set("layout", lay);
     u.searchParams.set("mode", m);
+    if (cooldown) u.searchParams.set("cd", "1");
+    else u.searchParams.delete("cd");
     if (bust) u.searchParams.set("r", String(bust));
     else u.searchParams.delete("r");
     return u.toString();
@@ -686,10 +690,15 @@
   function hardNavigate(tabName, lay, m, bust) {
     cancelHandoff();
     generation++;
+    var myGen = generation;
     stopTab("group");
     stopTab("suites");
     try { window.stop(); } catch (e) {}
-    window.location.replace(buildStateUrl(tabName, lay, m, bust));
+    handoffTimer = setTimeout(function () {
+      handoffTimer = null;
+      if (myGen !== generation) return;
+      window.location.replace(buildStateUrl(tabName, lay, m, bust, true));
+    }, LIVE_PRE_NAV_MS);
   }
 
   function refreshAll(inPlace) {
@@ -942,7 +951,11 @@
   mode = initMode;
   updateModeButton();
   rebuildSwitcher();
-  startActiveTab();
+  if (initParams.get("cd") === "1" && mode === "mjpeg") {
+    startActiveTabAfterPause(LIVE_POST_NAV_MS, "Connecting…");
+  } else {
+    startActiveTab();
+  }
 })();
 </script>
 </body>

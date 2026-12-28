@@ -296,7 +296,7 @@
   <div class="grid active" id="grid-group" data-vis="4" role="tabpanel">
       <section class="tile" data-cam="13" aria-label="Big Dog Indoor Yard">
         <div class="stage">
-          <img class="feed show" alt="Big Dog Indoor Yard" src="https://4seasons.viewidogcam.com:10000/image?cameraNum=13&width=960&height=540&auth=NHNlYXNvbnM2NDo0c2Vhc29uczY0">
+          <img class="feed show" alt="Big Dog Indoor Yard">
           <img class="feed buf" alt="" aria-hidden="true">
         </div>
         <div class="overlay">
@@ -312,7 +312,7 @@
       </section>
       <section class="tile" data-cam="14" aria-label="Big Dog Indoor Yard 2">
         <div class="stage">
-          <img class="feed show" alt="Big Dog Indoor Yard 2" src="https://4seasons.viewidogcam.com:10000/image?cameraNum=14&width=960&height=540&auth=NHNlYXNvbnM2NDo0c2Vhc29uczY0">
+          <img class="feed show" alt="Big Dog Indoor Yard 2">
           <img class="feed buf" alt="" aria-hidden="true">
         </div>
         <div class="overlay">
@@ -328,7 +328,7 @@
       </section>
       <section class="tile" data-cam="16" aria-label="Big Dog Outdoor Yard">
         <div class="stage">
-          <img class="feed show" alt="Big Dog Outdoor Yard" src="https://4seasons.viewidogcam.com:10000/image?cameraNum=16&width=960&height=540&auth=NHNlYXNvbnM2NDo0c2Vhc29uczY0">
+          <img class="feed show" alt="Big Dog Outdoor Yard">
           <img class="feed buf" alt="" aria-hidden="true">
         </div>
         <div class="overlay">
@@ -344,7 +344,7 @@
       </section>
       <section class="tile" data-cam="3" aria-label="Full View 2">
         <div class="stage">
-          <img class="feed show" alt="Full View 2" src="https://4seasons.viewidogcam.com:10000/image?cameraNum=3&width=960&height=540&auth=NHNlYXNvbnM2NDo0c2Vhc29uczY0">
+          <img class="feed show" alt="Full View 2">
           <img class="feed buf" alt="" aria-hidden="true">
         </div>
         <div class="overlay">
@@ -673,7 +673,32 @@
   }
 
   var refreshFeedbackTimer = null;
-  function refreshAll() {
+  function buildStateUrl(tabName, lay, m, bust) {
+    var u = new URL(window.location.href);
+    u.searchParams.set("tab", tabName);
+    u.searchParams.set("layout", lay);
+    u.searchParams.set("mode", m);
+    if (bust) u.searchParams.set("r", String(bust));
+    else u.searchParams.delete("r");
+    return u.toString();
+  }
+
+  function hardNavigate(tabName, lay, m, bust) {
+    cancelHandoff();
+    generation++;
+    stopTab("group");
+    stopTab("suites");
+    try { window.stop(); } catch (e) {}
+    window.location.replace(buildStateUrl(tabName, lay, m, bust));
+  }
+
+  function refreshAll(inPlace) {
+    if (mode === "mjpeg" && !inPlace) {
+      refreshAllBtn.textContent = "Refreshing…";
+      refreshAllBtn.classList.add("active");
+      hardNavigate(activeTab, layout, mode, Date.now());
+      return;
+    }
     cancelHandoff();
     stopTab(activeTab);
     stopTab(activeTab === "group" ? "suites" : "group");
@@ -687,7 +712,7 @@
       refreshAllBtn.textContent = "Refresh All";
       refreshAllBtn.classList.remove("active");
     }, 700);
-    if (mode === "mjpeg") startActiveTabAfterPause(LIVE_HANDOFF_MS, "Connecting…");
+    if (mode === "mjpeg") startActiveTabAfterPause(1200, "Connecting…");
     else startActiveTab();
   }
 
@@ -816,27 +841,38 @@
     applyLayout();
   }
 
-  function selectTab(name) {
-    if (name === activeTab) return;
-    if (focusIndex !== -1) exitFocus();
-    cancelHandoff();
-    stopTab(activeTab);
-    stopTab(name);
-    generation++;
+  function applyTabUi(name) {
     activeTab = name;
     grids.group.classList.toggle("active", name === "group");
     grids.suites.classList.toggle("active", name === "suites");
     tabGroup.setAttribute("aria-selected", name === "group" ? "true" : "false");
     tabSuites.setAttribute("aria-selected", name === "suites" ? "true" : "false");
+  }
+
+  function selectTab(name) {
+    if (name === activeTab) return;
+    if (focusIndex !== -1) exitFocus();
+    if (mode === "mjpeg") {
+      applyTabUi(name);
+      activeTiles().forEach(function (t) {
+        setStatus(t, "loading", "Switching…");
+      });
+      hardNavigate(name, layout, mode);
+      return;
+    }
+    cancelHandoff();
+    stopTab(activeTab);
+    stopTab(name);
+    generation++;
+    applyTabUi(name);
     rebuildSwitcher();
-    if (mode === "mjpeg") startActiveTabAfterPause(LIVE_HANDOFF_MS, "Switching…");
-    else startActiveTab();
+    startActiveTab();
   }
 
   tabGroup.addEventListener("click", function () { selectTab("group"); });
   tabSuites.addEventListener("click", function () { selectTab("suites"); });
   backBtn.addEventListener("click", exitFocus);
-  refreshAllBtn.addEventListener("click", refreshAll);
+  refreshAllBtn.addEventListener("click", function () { refreshAll(false); });
   modeOpts.forEach(function (btn) {
     btn.addEventListener("click", function () {
       var val = btn.getAttribute("data-val");
@@ -872,7 +908,7 @@
   });
 
   window.addEventListener("pageshow", function (e) {
-    if (e.persisted) refreshAll();
+    if (e.persisted) refreshAll(true);
   });
 
   document.addEventListener("visibilitychange", function () {
@@ -881,8 +917,9 @@
       generation++;
       stopTab("group");
       stopTab("suites");
+      try { window.stop(); } catch (e) {}
     } else if (!document.hidden) {
-      refreshAll();
+      refreshAll(true);
     }
   });
 
@@ -893,10 +930,16 @@
     stopTab("suites");
   });
 
-  layout = "stack";
+  var initParams = new URLSearchParams(window.location.search);
+  var initTab = initParams.get("tab") === "suites" ? "suites" : "group";
+  var initLayout = initParams.get("layout") === "grid" ? "grid" : "stack";
+  var initMode = initParams.get("mode") === "snap" ? "snap" : "mjpeg";
+
+  applyTabUi(initTab);
+  layout = initLayout;
   applyLayout();
 
-  mode = "mjpeg";
+  mode = initMode;
   updateModeButton();
   rebuildSwitcher();
   startActiveTab();

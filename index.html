@@ -147,7 +147,6 @@
   .grid.active[data-vis="7"] .tile { grid-column: span 2; }
   .grid.active[data-vis="5"] .tile.row2-offset,
   .grid.active[data-vis="7"] .tile.row2-offset { grid-column: 2 / span 2; }
-  .grid.active .tile.offline { display: none !important; }
   .empty-msg {
     display: none;
     height: 100%;
@@ -156,8 +155,6 @@
     color: var(--muted);
     font-size: 14px;
   }
-  .grid.active[data-vis="0"] + .empty-msg,
-  main.all-offline .empty-msg { display: flex; }
   body.stack:not(.focused) main { overflow: auto; -webkit-overflow-scrolling: touch; }
   body.stack:not(.focused) .grid.active {
     display: flex;
@@ -362,7 +359,7 @@
         <div class="offline" hidden>Camera unavailable</div>
       </section>
   </div>
-  <div class="grid" id="grid-suites" data-vis="7" role="tabpanel"></div>
+  <div class="grid" id="grid-suites" data-vis="6" role="tabpanel"></div>
   <div class="empty-msg" id="emptyMsg">No cameras currently available</div>
 </main>
 <script>
@@ -433,25 +430,16 @@
   function syncVisibleGrid(tabName) {
     var grid = grids[tabName];
     var list = tilesByTab[tabName];
-    var vis = [];
     list.forEach(function (t) {
       t.el.classList.remove("row2-offset");
-      if (!t.el.classList.contains("offline")) vis.push(t);
     });
-    var count = vis.length;
+    var count = list.length;
     grid.setAttribute("data-vis", String(count));
-    if (count === 7 && vis[4]) vis[4].el.classList.add("row2-offset");
-    else if (count === 5 && vis[3]) vis[3].el.classList.add("row2-offset");
-    if (tabName === activeTab) {
-      mainEl.classList.toggle("all-offline", count === 0);
-      list.forEach(function (t) {
-        if (t.switchBtn) t.switchBtn.hidden = t.el.classList.contains("offline");
-      });
-    }
+    if (count === 7 && list[4]) list[4].el.classList.add("row2-offset");
+    else if (count === 5 && list[3]) list[3].el.classList.add("row2-offset");
   }
 
   function setStatus(tile, state, text) {
-    var wasOffline = tile.el.classList.contains("offline");
     tile.el.classList.remove("live", "error", "loading", "offline");
     if (state) tile.el.classList.add(state);
     tile.status.textContent = text || "";
@@ -459,15 +447,21 @@
     if (state === "offline" && tile.tab === activeTab && focusIndex === tile.index) {
       exitFocus();
     }
-    if (wasOffline !== (state === "offline")) {
-      syncVisibleGrid(tile.tab);
-    }
   }
 
   function disconnect(img) {
+    if (!img) return img;
     img.onload = null;
     img.onerror = null;
     img.src = BLANK;
+    img.removeAttribute("src");
+    var fresh = document.createElement("img");
+    fresh.className = img.className;
+    fresh.alt = img.getAttribute("alt") || "";
+    if (img.getAttribute("aria-hidden")) fresh.setAttribute("aria-hidden", img.getAttribute("aria-hidden"));
+    fresh.src = BLANK;
+    if (img.parentNode) img.parentNode.replaceChild(fresh, img);
+    return fresh;
   }
 
   function stopTile(tile) {
@@ -480,8 +474,8 @@
     if (tile.timer) { clearTimeout(tile.timer); tile.timer = null; }
     clearFetchTimer(tile);
     tile.pollGen = (tile.pollGen || 0) + 1;
-    disconnect(tile.front);
-    disconnect(tile.back);
+    tile.front = disconnect(tile.front);
+    tile.back = disconnect(tile.back);
     tile.front.classList.add("show");
     tile.back.classList.remove("show");
   }
@@ -569,7 +563,8 @@
     function handleFail() {
       if (gen !== tile.pollGen || !tile.running || mode !== "snap") { done(); finishSnapSlot(tile); return; }
       done();
-      disconnect(back);
+      if (tile.back === back) tile.back = disconnect(back);
+      else disconnect(back);
       tile.failures = (tile.failures || 0) + 1;
       if (tile.front.naturalWidth > 0 && tile.front.src.indexOf("data:image/gif") !== 0) setStatus(tile, "live", "");
       else setStatus(tile, "offline", "Camera unavailable");
@@ -592,7 +587,7 @@
       snapActive = Math.max(0, snapActive - 1);
     }
     tile.running = true;
-    disconnect(tile.back);
+    tile.back = disconnect(tile.back);
     tile.back.classList.remove("show");
     tile.front.classList.add("show");
     if (tile.front.src && tile.front.src.indexOf("/image?") !== -1 && tile.front.naturalWidth) {
@@ -607,16 +602,21 @@
     var img = tile.front;
     img.classList.add("show");
     if (!tile.el.classList.contains("offline")) setStatus(tile, "loading", "Connecting…");
+    var gen = tile.pollGen;
     img.onload = function () {
+      if (gen !== tile.pollGen || img !== tile.front) return;
       clearFetchTimer(tile);
       if (!tile.running || mode !== "mjpeg") return;
       if (!img.naturalWidth) return;
+      if (!img.src || img.src.indexOf("data:") === 0) return;
       setStatus(tile, "live", "");
     };
     function mjpegFail() {
+      if (gen !== tile.pollGen || img !== tile.front) return;
       clearFetchTimer(tile);
       if (!tile.running || mode !== "mjpeg") return;
-      disconnect(img);
+      if (tile.front === img) tile.front = disconnect(img);
+      else disconnect(img);
       setStatus(tile, "offline", "Camera unavailable");
     }
     img.onerror = mjpegFail;
@@ -631,26 +631,53 @@
     else startMjpeg(tile);
   }
 
+  var handoffTimer = null;
+  var LIVE_HANDOFF_MS = 900;
+  var LIVE_STAGGER_MS = 180;
+
+  function cancelHandoff() {
+    if (handoffTimer) { clearTimeout(handoffTimer); handoffTimer = null; }
+  }
+
   function startActiveTab() {
+    cancelHandoff();
     generation++;
     var myGen = generation;
     snapQueue = [];
     snapActive = 0;
+    var stagger = mode === "mjpeg" ? LIVE_STAGGER_MS : 40;
     activeTiles().forEach(function (t, i) {
       t.failures = 0;
       if (!t.el.classList.contains("offline")) {
-        setStatus(t, "loading", "Loading…");
+        setStatus(t, "loading", mode === "mjpeg" ? "Connecting…" : "Loading…");
       }
       setTimeout(function () {
         if (myGen === generation && t.tab === activeTab) startTile(t);
-      }, i * 40);
+      }, i * stagger);
     });
     syncVisibleGrid(activeTab);
   }
 
+  function startActiveTabAfterPause(delay, label) {
+    cancelHandoff();
+    generation++;
+    var myGen = generation;
+    activeTiles().forEach(function (t) {
+      setStatus(t, "loading", label || "Connecting…");
+    });
+    handoffTimer = setTimeout(function () {
+      handoffTimer = null;
+      if (myGen !== generation) return;
+      startActiveTab();
+    }, delay);
+  }
+
   var refreshFeedbackTimer = null;
   function refreshAll() {
+    cancelHandoff();
     stopTab(activeTab);
+    stopTab(activeTab === "group" ? "suites" : "group");
+    generation++;
     snapQueue = [];
     snapActive = 0;
     refreshAllBtn.textContent = "Refreshing…";
@@ -660,7 +687,8 @@
       refreshAllBtn.textContent = "Refresh All";
       refreshAllBtn.classList.remove("active");
     }, 700);
-    startActiveTab();
+    if (mode === "mjpeg") startActiveTabAfterPause(LIVE_HANDOFF_MS, "Connecting…");
+    else startActiveTab();
   }
 
   function updateModeButton() {
@@ -791,14 +819,18 @@
   function selectTab(name) {
     if (name === activeTab) return;
     if (focusIndex !== -1) exitFocus();
+    cancelHandoff();
     stopTab(activeTab);
+    stopTab(name);
+    generation++;
     activeTab = name;
     grids.group.classList.toggle("active", name === "group");
     grids.suites.classList.toggle("active", name === "suites");
     tabGroup.setAttribute("aria-selected", name === "group" ? "true" : "false");
     tabSuites.setAttribute("aria-selected", name === "suites" ? "true" : "false");
     rebuildSwitcher();
-    startActiveTab();
+    if (mode === "mjpeg") startActiveTabAfterPause(LIVE_HANDOFF_MS, "Switching…");
+    else startActiveTab();
   }
 
   tabGroup.addEventListener("click", function () { selectTab("group"); });
@@ -841,6 +873,24 @@
 
   window.addEventListener("pageshow", function (e) {
     if (e.persisted) refreshAll();
+  });
+
+  document.addEventListener("visibilitychange", function () {
+    if (document.hidden) {
+      cancelHandoff();
+      generation++;
+      stopTab("group");
+      stopTab("suites");
+    } else if (!document.hidden) {
+      refreshAll();
+    }
+  });
+
+  window.addEventListener("pagehide", function () {
+    cancelHandoff();
+    generation++;
+    stopTab("group");
+    stopTab("suites");
   });
 
   layout = "stack";
